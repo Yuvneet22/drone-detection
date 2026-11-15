@@ -1,0 +1,52 @@
+# SSD Model Configuration
+model:
+  name: "ssd"
+  backbone: "vgg16"  # vgg16, mobilenet_v2, mobilenet_v3_large
+  pretrained_backbone: true
+  num_classes: 2  # background + drone
+  class_names: ["__background__", "drone"]
+
+  # SSD specific settings
+  min_size: 300
+  max_size: 300
+  anchor_generator:
+    aspect_ratios: [[2, 3], [2, 3], [2, 3], [2, 3], [2, 3], [2, 3]]
+    scales: [[0.07, 0.15], [0.15, 0.33], [0.33, 0.51], [0.51, 0.69], [0.69, 0.87], [0.87, 1.05]]
+  box_coder_weights: [10.0, 10.0, 5.0, 5.0]
+
+  # Matcher settings
+  fg_iou_thresh: 0.5
+  bg_iou_thresh: 0.5
+
+  # Balanced Positive Negative Sampler
+  batch_size_per_image: 512
+  positive_fraction: 0.25
+
+training:
+  epochs: 50
+  batch_size: 8
+  learning_rate: 0.001
+  weight_decay: 0.0005
+  momentum: 0.9
+  lr_scheduler: "multistep"
+  lr_milestones: [20, 35]
+  lr_gamma: 0.1
+  warmup_epochs: 5
+  device: "auto"
+  num_workers: 4
+  print_freq: 20
+  save_best: true
+  output_dir: "models/ssd/weights"
+
+validation:
+  batch_size: 1
+  score_thresh: 0.01
+  nms_thresh: 0.45
+  detections_per_img: 100
+
+inference:
+  score_thresh: 0.5
+  nms_thresh: 0.45
+  detections_per_img: 100
+  device: "auto"
+  half: false

@@ -1,0 +1,77 @@
+# YOLO Model Configuration
+model:
+  name: "yolo"
+  variant: "yolo11n"  # Options: yolo11n, yolo11s, yolo11m, yolo11l, yolo11x
+  task: "detect"
+  num_classes: 1
+  class_names: ["drone"]
+
+training:
+  epochs: 100
+  batch_size: 16
+  imgsz: 640
+  learning_rate: 0.01
+  weight_decay: 0.0005
+  momentum: 0.937
+  warmup_epochs: 3
+  warmup_momentum: 0.8
+  warmup_bias_lr: 0.1
+  box_loss_gain: 7.5
+  cls_loss_gain: 0.5
+  dfl_loss_gain: 1.5
+  patience: 50
+  save_period: 10
+  device: "auto"  # auto, cuda, cpu, mps
+  workers: 8
+  amp: true
+  pretrained: true
+  optimizer: "SGD"  # SGD, Adam, AdamW
+  cos_lr: true
+  close_mosaic: 10
+  resume: false
+
+augmentation:
+  hsv_h: 0.015
+  hsv_s: 0.7
+  hsv_v: 0.4
+  degrees: 0.0
+  translate: 0.1
+  scale: 0.5
+  shear: 0.0
+  perspective: 0.0
+  flipud: 0.0
+  fliplr: 0.5
+  mosaic: 1.0
+  mixup: 0.1
+  copy_paste: 0.0
+
+validation:
+  batch_size: 32
+  imgsz: 640
+  conf_thres: 0.001
+  iou_thres: 0.6
+  max_det: 300
+  save_json: true
+  save_hybrid: false
+
+inference:
+  conf_thres: 0.25
+  iou_thres: 0.45
+  max_det: 300
+  half: true
+  device: "auto"
+  stream: false
+  visualize: false
+  augment: false
+  agnostic_nms: false
+  classes: null
+  retina_masks: false
+  boxes: true
+
+export:
+  format: "onnx"  # onnx, torchscript, engine, coreml, saved_model, pb, tflite, edgetpu, tfjs
+  imgsz: [640, 640]
+  half: true
+  dynamic: false
+  simplify: true
+  opset: 12

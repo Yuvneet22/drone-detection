@@ -1,0 +1,209 @@
+# Main Project Configuration
+project:
+  name: "High Altitude Anti-Drone System"
+  version: "1.0.0"
+  description: "Environment-aware drone detection and identification system"
+  authors: ["Yuvneet (2823416)", "Sagar (2823327)"]
+  supervisor: "Mr. Gaurav Gulati"
+  institution: "Panipat Institute of Engineering & Technology"
+  year: "2026-2027"
+
+# Paths
+paths:
+  project_root: "."
+  data_root: "data"
+  models_root: "models"
+  configs_root: "configs"
+  logs_root: "logs"
+  outputs_root: "outputs"
+  weights_root: "models/weights"
+  checkpoints_root: "models/checkpoints"
+  results_root: "results"
+  exports_root: "exports"
+
+# Database
+database:
+  type: "sqlite"  # sqlite, postgresql
+  path: "data/drone_detection.db"
+  echo: false
+  pool_size: 5
+  max_overflow: 10
+
+# Logging
+logging:
+  level: "INFO"  # DEBUG, INFO, WARNING, ERROR, CRITICAL
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+  file: "logs/drone_detection.log"
+  max_bytes: 10485760  # 10MB
+  backup_count: 5
+  console: true
+
+# API Server
+api:
+  host: "0.0.0.0"
+  port: 8000
+  reload: true
+  workers: 1
+  timeout: 30
+  cors:
+    enabled: true
+    allow_origins: ["*"]
+    allow_methods: ["*"]
+    allow_headers: ["*"]
+
+# Streamlit Dashboard
+dashboard:
+  host: "0.0.0.0"
+  port: 8501
+  theme:
+    primaryColor: "#1f77b4"
+    backgroundColor: "#ffffff"
+    secondaryBackgroundColor: "#f0f2f6"
+    textColor: "#262730"
+  page_title: "Anti-Drone Detection System"
+  page_icon: "🛸"
+  layout: "wide"
+
+# Model Registry
+model_registry:
+  models:
+    - id: "yolo11n"
+      name: "YOLO11 Nano"
+      type: "yolo"
+      config: "model/yolo.yaml"
+      weights: "models/yolo/weights/best.pt"
+      description: "Fastest YOLO variant, optimized for edge deployment"
+      params_m: 2.6
+      flops_b: 6.5
+
+    - id: "drone_yolo11s"
+      name: "Drone YOLO11 Small"
+      type: "yolo"
+      config: "model/yolo.yaml"
+      weights: "models/yolo/weights/drone_yolo11s.pt"
+      description: "Drone-specific single-class detector for webcam and video inference"
+      params_m: 9.4
+      flops_b: 21.5
+
+    - id: "yolo11s"
+      name: "YOLO11 Small"
+      type: "yolo"
+      config: "model/yolo.yaml"
+      weights: "models/yolo/weights/best.pt"
+      description: "Balanced speed/accuracy for real-time detection"
+      params_m: 9.4
+      flops_b: 21.5
+
+    - id: "yolo11m"
+      name: "YOLO11 Medium"
+      type: "yolo"
+      config: "model/yolo.yaml"
+      weights: "models/yolo/weights/best.pt"
+      description: "Higher accuracy for challenging conditions"
+      params_m: 20.1
+      flops_b: 68.0
+
+    - id: "faster_rcnn_r50"
+      name: "Faster R-CNN ResNet50"
+      type: "faster_rcnn"
+      config: "model/faster_rcnn.yaml"
+      weights: "models/faster_rcnn/weights/best.pth"
+      description: "Two-stage detector, high accuracy for small objects"
+      params_m: 41.5
+      flops_b: 180.0
+
+    - id: "ssd_vgg16"
+      name: "SSD VGG16"
+      type: "ssd"
+      config: "model/ssd.yaml"
+      weights: "models/ssd/weights/best.pth"
+      description: "Single-shot detector, good speed/accuracy tradeoff"
+      params_m: 26.2
+      flops_b: 35.0
+
+    - id: "retinanet_r50"
+      name: "RetinaNet ResNet50"
+      type: "retinanet"
+      config: "model/retinanet.yaml"
+      weights: "models/retinanet/weights/best.pth"
+      description: "Focal loss for class imbalance, strong on small objects"
+      params_m: 37.7
+      flops_b: 140.0
+
+# Default model for inference
+default_model: "drone_yolo11s"
+
+# Dataset Configuration
+dataset:
+  name: "drone_detection"
+  version: "1.0"
+  train_split: 0.7
+  val_split: 0.2
+  test_split: 0.1
+  formats:
+    - "yolo"
+    - "coco"
+    - "voc"
+    - "labelme"
+  supported_extensions: [".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif"]
+  max_image_size: 4096
+  min_image_size: 32
+
+# Training Configuration
+training:
+  seed: 42
+  deterministic: true
+  benchmark: false
+  mixed_precision: true
+  gradient_accumulation: 1
+  max_grad_norm: 10.0
+  early_stopping_patience: 20
+  checkpoint_metric: "mAP50"
+  checkpoint_mode: "max"
+
+# Evaluation Configuration
+evaluation:
+  iou_thresholds: [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95]
+  confidence_thresholds: [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5]
+  metrics:
+    - "precision"
+    - "recall"
+    - "f1_score"
+    - "mAP50"
+    - "mAP50-95"
+    - "inference_time_ms"
+    - "fps"
+  save_predictions: true
+  save_visualizations: true
+  visualization_samples: 50
+
+# Inference Configuration
+inference:
+  default_conf_thres: 0.25
+  default_iou_thres: 0.45
+  max_det: 300
+  half_precision: true
+  batch_size: 1
+  warmup_runs: 5
+  benchmark_runs: 100
+
+# Hardware Interface
+hardware:
+  esp32:
+    port: "COM3"  # Windows: COM3, Linux: /dev/ttyUSB0
+    baudrate: 115200
+    timeout: 1
+    reconnect_attempts: 5
+    reconnect_delay: 2
+
+  simulation_mode: true  # Set false for real hardware
+
+# Performance Targets
+targets:
+  detection_fps: 30
+  inference_time_ms: 33
+  mAP50: 0.85
+  mAP50_95: 0.55
+  precision: 0.80
+  recall: 0.80
+  f1_score: 0.80

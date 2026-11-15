@@ -1,0 +1,152 @@
+# Environmental Sensor Configuration
+sensors:
+  bme280:
+    enabled: true
+    i2c_address: 0x76  # or 0x77
+    update_interval: 5  # seconds
+    oversampling:
+      temperature: 1
+      pressure: 1
+      humidity: 1
+    filter_coefficient: 16  # 0, 2, 4, 8, 16
+    standby_time: 1000  # ms (0.5, 62.5, 125, 250, 500, 1000, 2000, 4000)
+    calibration: true
+
+  mpu6050:
+    enabled: true
+    i2c_address: 0x68
+    update_interval: 1  # seconds
+    accelerometer_range: 2  # 2, 4, 8, 16 (g)
+    gyroscope_range: 250  # 250, 500, 1000, 2000 (deg/s)
+    filter_bandwidth: 44  # 5, 10, 21, 44, 94, 184, 260 (Hz)
+    calibration: true
+
+  anemometer:
+    enabled: true
+    gpio_pin: 4  # GPIO pin for pulse counting
+    update_interval: 2  # seconds
+    pulses_per_revolution: 2
+    radius_m: 0.05  # radius in meters
+    calibration_factor: 1.0
+
+  camera:
+    enabled: true
+    device_id: 0
+    width: 1280
+    height: 720
+    fps: 30
+    format: "MJPG"  # MJPG, YUYV, H264
+    exposure: "auto"
+    white_balance: "auto"
+    focus: "auto"
+
+# Environmental Risk Thresholds
+risk_thresholds:
+  temperature:
+    normal_min: -10
+    normal_max: 50
+    moderate_min: -20
+    moderate_max: 60
+    high_min: -30
+    high_max: 70
+    critical_min: -40
+    critical_max: 80
+    unit: "celsius"
+
+  pressure:
+    normal_min: 800
+    normal_max: 1100
+    moderate_min: 700
+    moderate_max: 1150
+    high_min: 600
+    high_max: 1200
+    critical_min: 500
+    critical_max: 1300
+    unit: "hPa"
+
+  humidity:
+    normal_min: 20
+    normal_max: 80
+    moderate_min: 10
+    moderate_max: 90
+    high_min: 5
+    high_max: 95
+    critical_min: 0
+    critical_max: 100
+    unit: "percent"
+
+  wind_speed:
+    normal_max: 5
+    moderate_max: 10
+    high_max: 15
+    critical_max: 25
+    unit: "m/s"
+
+  vibration:
+    normal_max: 0.5
+    moderate_max: 1.0
+    high_max: 2.0
+    critical_max: 5.0
+    unit: "g"
+
+# Risk Scoring Weights (must sum to 1.0)
+risk_weights:
+  temperature: 0.20
+  pressure: 0.15
+  humidity: 0.15
+  wind_speed: 0.25
+  vibration: 0.25
+
+# Risk Level Definitions
+risk_levels:
+  - name: "NORMAL"
+    score_max: 0.25
+    color: "#28a745"
+    description: "All environmental parameters within normal operating range"
+    recommendation: "Continue normal monitoring operations"
+
+  - name: "MODERATE"
+    score_max: 0.50
+    color: "#ffc107"
+    description: "Some environmental parameters outside normal range but within acceptable limits"
+    recommendation: "Increase monitoring frequency, verify sensor readings"
+
+  - name: "HIGH"
+    score_max: 0.75
+    color: "#fd7e14"
+    description: "Multiple environmental parameters significantly outside normal range"
+    recommendation: "Consider reducing detection confidence threshold, schedule maintenance"
+
+  - name: "CRITICAL"
+    score_max: 1.00
+    color: "#dc3545"
+    description: "Environmental conditions severely impact system reliability"
+    recommendation: "Suspend operations, protect equipment, review conditions before restart"
+
+# Safety Recommendations Templates
+safety_recommendations:
+  NORMAL:
+    - "System operating within normal parameters"
+    - "Standard detection confidence threshold (0.25) recommended"
+    - "Regular sensor calibration schedule maintained"
+
+  MODERATE:
+    - "Environmental conditions may slightly affect detection accuracy"
+    - "Increase sensor reading frequency to 1Hz"
+    - "Consider lowering detection confidence threshold to 0.20"
+    - "Monitor battery voltage more frequently"
+
+  HIGH:
+    - "Environmental stress detected - detection reliability may be compromised"
+    - "Lower detection confidence threshold to 0.15"
+    - "Enable additional sensor fusion if available"
+    - "Reduce flight operations in affected area"
+    - "Schedule immediate sensor calibration check"
+
+  CRITICAL:
+    - "SEVERE ENVIRONMENTAL CONDITIONS - System reliability critically compromised"
+    - "SUSPEND AUTONOMOUS OPERATIONS IMMEDIATELY"
+    - "Protect sensitive equipment from environmental damage"
+    - "Manual verification required for all detections"
+    - "Do not resume operations until conditions improve to at least HIGH level"
+    - "Log all sensor data for post-incident analysis"

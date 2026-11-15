@@ -1,0 +1,64 @@
+# RetinaNet Model Configuration
+model:
+  name: "retinanet"
+  backbone: "resnet50"  # resnet50, resnet101, resnet152
+  pretrained_backbone: true
+  num_classes: 1  # drone (background is implicit)
+  class_names: ["drone"]
+
+  # FPN settings
+  fpn_out_channels: 256
+  min_level: 3
+  max_level: 7
+
+  # Anchor generator
+  anchor_generator:
+    sizes: [[32], [64], [128], [256], [512]]
+    aspect_ratios: [[0.5, 1.0, 2.0]]
+    strides: [8, 16, 32, 64, 128]
+
+  # Head settings
+  num_conv: 4
+  prior_prob: 0.01
+
+  # Loss settings
+  focal_loss_alpha: 0.25
+  focal_loss_gamma: 2.0
+  box_reg_loss_type: "giou"  # l1, giou, diou, ciou
+
+  # Matcher settings
+  fg_iou_thresh: 0.5
+  bg_iou_thresh: 0.4
+
+  # Sampler settings
+  batch_size_per_image: 512
+  positive_fraction: 0.25
+
+training:
+  epochs: 50
+  batch_size: 8
+  learning_rate: 0.005
+  weight_decay: 0.0005
+  momentum: 0.9
+  lr_scheduler: "multistep"
+  lr_milestones: [20, 35]
+  lr_gamma: 0.1
+  warmup_epochs: 5
+  device: "auto"
+  num_workers: 4
+  print_freq: 20
+  save_best: true
+  output_dir: "models/retinanet/weights"
+
+validation:
+  batch_size: 1
+  score_thresh: 0.05
+  nms_thresh: 0.5
+  detections_per_img: 100
+
+inference:
+  score_thresh: 0.5
+  nms_thresh: 0.5
+  detections_per_img: 100
+  device: "auto"
+  half: false
