@@ -72,7 +72,7 @@ async def get_environmental_history(
     db: Session = Depends(get_database),
 ):
     """Get historical environmental readings."""
-    since = datetime.utcnow() - timedelta(hours=hours)
+    since = datetime.now() - timedelta(hours=hours)
 
     readings = db.query(EnvironmentalReading).filter(
         EnvironmentalReading.timestamp >= since
@@ -97,7 +97,7 @@ async def get_environmental_history(
         count=len(results),
         time_range={
             "start": since.isoformat(),
-            "end": datetime.utcnow().isoformat(),
+            "end": datetime.now().isoformat(),
         }
     )
 
@@ -108,7 +108,7 @@ async def get_environmental_stats(
     db: Session = Depends(get_database),
 ):
     """Get statistical summary of environmental readings."""
-    since = datetime.utcnow() - timedelta(hours=hours)
+    since = datetime.now() - timedelta(hours=hours)
 
     stats = db.query(
         func.avg(EnvironmentalReading.temperature_c).label('avg_temp'),
@@ -133,7 +133,7 @@ async def get_environmental_stats(
     return {
         "time_range": {
             "start": since.isoformat(),
-            "end": datetime.utcnow().isoformat(),
+            "end": datetime.now().isoformat(),
             "hours": hours,
         },
         "count": stats.count,

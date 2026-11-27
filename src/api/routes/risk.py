@@ -1,13 +1,14 @@
 """
 Risk assessment API endpoints.
 """
+import json
 from typing import Optional, List
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Query, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
-from sqlalchemy import desc, func
+from sqlalchemy import desc, func, or_
 
 from src.api.dependencies import get_database
 from src.environmental.sensors.sensor_manager import get_sensor_manager
@@ -24,12 +25,15 @@ router = APIRouter()
 
 class RiskAssessmentResponse(BaseModel):
     """Response for risk assessment."""
-    overall_score: float
-    overall_level: str
+    overall_score: Optional[float]
+    overall_level: Optional[str]
     parameter_scores: List[dict]
     weights: dict
     timestamp: float
     recommendations: List[str]
+    unavailable_parameters: List[str]
+    critical_parameters: List[str]
+    sensor_sources: dict[str, str]
 
 
 class RiskHistoryResponse(BaseModel):
@@ -45,14 +49,12 @@ async def get_current_risk():
     sensor_manager = get_sensor_manager()
     data = sensor_manager.get_latest()
 
-    if data is None:
-        raise HTTPException(status_code=404, detail="No sensor data available")
-
-    # Calculate risk
-    risk_calculator = create_risk_calculator()
-    assessment = risk_calculator.assess_from_data(data.to_dict())
-
-    return RiskAssessmentResponse(**assessment.to_dict())
+    assessment = data.assessment if data and data.assessment else create_risk_calculator().assess_from_data(
+        data.to_dict() if data else {}
+    )
+    return RiskAssessmentResponse(
+        **assessment.to_dict(), sensor_sources=data.sensor_sources if data else {}
+    )
 
 
 @router.get("/history", response_model=RiskHistoryResponse)
@@ -62,20 +64,26 @@ async def get_risk_history(
     db: Session = Depends(get_database),
 ):
     """Get historical risk assessments from database."""
-    since = datetime.utcnow() - timedelta(hours=hours)
+    since = datetime.now() - timedelta(hours=hours)
 
     readings = db.query(EnvironmentalReading).filter(
         EnvironmentalReading.timestamp >= since,
-        EnvironmentalReading.risk_score.isnot(None)
+        or_(EnvironmentalReading.risk_score.isnot(None), EnvironmentalReading.risk_level.isnot(None))
     ).order_by(desc(EnvironmentalReading.timestamp)).limit(limit).all()
 
     results = []
     for r in readings:
+        try:
+            raw_data = json.loads(r.raw_data) if r.raw_data else {}
+        except ValueError:
+            raw_data = {}
+        sources = raw_data.get("sensor_sources") if isinstance(raw_data, dict) else None
         results.append({
+            "sensor_sources": sources if isinstance(sources, dict) else {},
             "timestamp": r.timestamp.timestamp(),
             "datetime": r.timestamp.isoformat(),
             "risk_score": r.risk_score,
-            "risk_level": r.risk_level,
+            "risk_level": r.risk_level.value if r.risk_level else None,
             "temperature_c": r.temperature_c,
             "pressure_hpa": r.pressure_hpa,
             "humidity_percent": r.humidity_percent,
@@ -88,7 +96,7 @@ async def get_risk_history(
         count=len(results),
         time_range={
             "start": since.isoformat(),
-            "end": datetime.utcnow().isoformat(),
+            "end": datetime.now().isoformat(),
         }
     )
 
@@ -99,7 +107,7 @@ async def get_risk_stats(
     db: Session = Depends(get_database),
 ):
     """Get risk level distribution statistics."""
-    since = datetime.utcnow() - timedelta(hours=hours)
+    since = datetime.now() - timedelta(hours=hours)
 
     # Count by risk level
     level_counts = db.query(
@@ -133,11 +141,11 @@ async def get_risk_stats(
     return {
         "time_range": {
             "start": since.isoformat(),
-            "end": datetime.utcnow().isoformat(),
+            "end": datetime.now().isoformat(),
             "hours": hours,
         },
         "total_assessments": total,
-        "average_risk_score": round(avg_score, 4) if avg_score else None,
+        "average_risk_score": round(avg_score, 4) if avg_score is not None else None,
         "current_dominant_level": current_level,
         "distribution": distribution,
         "percentages": percentages,
@@ -150,20 +158,16 @@ async def get_safety_recommendations():
     sensor_manager = get_sensor_manager()
     data = sensor_manager.get_latest()
 
-    if data is None:
-        raise HTTPException(status_code=404, detail="No sensor data available")
-
-    risk_calculator = create_risk_calculator()
-    assessment = risk_calculator.assess_from_data(data.to_dict())
-
-    config = get_config()
-    sensors_config = config.load_config("sensors.yaml", "environmental")
-    recommendations = sensors_config.get('safety_recommendations', {})
+    assessment = data.assessment if data and data.assessment else create_risk_calculator().assess_from_data(
+        data.to_dict() if data else {}
+    )
 
     return {
-        "risk_level": assessment.overall_level.value,
+        "risk_level": assessment.overall_level.value if assessment.overall_level else None,
         "risk_score": assessment.overall_score,
-        "recommendations": recommendations.get(assessment.overall_level.value, []),
+        "recommendations": assessment.recommendations,
+        "critical_parameters": assessment.critical_parameters,
+        "unavailable_parameters": assessment.unavailable_parameters,
         "parameter_breakdown": [
             {
                 "parameter": ps.parameter,

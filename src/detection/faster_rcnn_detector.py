@@ -90,13 +90,13 @@ class FasterRCNNDetector(BaseDetector):
         # Select backbone and weights
         if self.backbone == 'resnet50':
             weights = FasterRCNN_ResNet50_FPN_V2_Weights.DEFAULT if self.pretrained_backbone else None
-            model = fasterrcnn_resnet50_fpn_v2(weights=weights)
+            model = fasterrcnn_resnet50_fpn_v2(weights=weights, weights_backbone=None)
         elif self.backbone == 'resnet50_v1':
             weights = FasterRCNN_ResNet50_FPN_Weights.DEFAULT if self.pretrained_backbone else None
-            model = fasterrcnn_resnet50_fpn(weights=weights)
+            model = fasterrcnn_resnet50_fpn(weights=weights, weights_backbone=None)
         elif self.backbone == 'mobilenet_v3_large':
             weights = FasterRCNN_MobileNet_V3_Large_FPN_Weights.DEFAULT if self.pretrained_backbone else None
-            model = fasterrcnn_mobilenet_v3_large_fpn(weights=weights)
+            model = fasterrcnn_mobilenet_v3_large_fpn(weights=weights, weights_backbone=None)
         else:
             raise ValueError(f"Unsupported backbone: {self.backbone}")
 

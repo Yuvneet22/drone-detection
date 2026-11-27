@@ -3,6 +3,7 @@ Environmental Risk Assessment Engine
 Calculates risk scores and levels based on sensor readings.
 """
 import logging
+import math
 from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass
 from enum import Enum
@@ -50,17 +51,19 @@ class RiskScore:
 @dataclass
 class RiskAssessment:
     """Complete risk assessment result."""
-    overall_score: float  # 0.0 to 1.0
-    overall_level: RiskLevel
+    overall_score: Optional[float]
+    overall_level: Optional[RiskLevel]
     parameter_scores: List[RiskScore]
     weights: Dict[str, float]
     timestamp: float
     recommendations: List[str]
+    unavailable_parameters: List[str]
+    critical_parameters: List[str]
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             'overall_score': self.overall_score,
-            'overall_level': self.overall_level.value,
+            'overall_level': self.overall_level.value if self.overall_level else None,
             'parameter_scores': [
                 {
                     'parameter': s.parameter,
@@ -73,6 +76,8 @@ class RiskAssessment:
             'weights': self.weights,
             'timestamp': self.timestamp,
             'recommendations': self.recommendations,
+            'unavailable_parameters': self.unavailable_parameters,
+            'critical_parameters': self.critical_parameters,
         }
 
 
@@ -248,62 +253,28 @@ class RiskCalculator:
         """Perform complete risk assessment."""
         import time
 
+        readings = {
+            "temperature": temperature_c, "pressure": pressure_hpa,
+            "humidity": humidity_percent, "wind_speed": wind_speed_ms,
+            "vibration": vibration_g,
+        }
+        minimum = {"temperature": -273.15, "pressure": 0, "humidity": 0,
+                   "wind_speed": 0, "vibration": 0}
         parameter_scores = []
-
-        # Temperature
-        if temperature_c is not None and 'temperature' in self.thresholds:
-            score, level = self.calculate_parameter_score(temperature_c, self.thresholds['temperature'])
-            parameter_scores.append(RiskScore(
-                parameter='temperature',
-                value=temperature_c,
-                score=score,
-                level=level,
-                threshold=self.thresholds['temperature'],
-            ))
-
-        # Pressure
-        if pressure_hpa is not None and 'pressure' in self.thresholds:
-            score, level = self.calculate_parameter_score(pressure_hpa, self.thresholds['pressure'])
-            parameter_scores.append(RiskScore(
-                parameter='pressure',
-                value=pressure_hpa,
-                score=score,
-                level=level,
-                threshold=self.thresholds['pressure'],
-            ))
-
-        # Humidity
-        if humidity_percent is not None and 'humidity' in self.thresholds:
-            score, level = self.calculate_parameter_score(humidity_percent, self.thresholds['humidity'])
-            parameter_scores.append(RiskScore(
-                parameter='humidity',
-                value=humidity_percent,
-                score=score,
-                level=level,
-                threshold=self.thresholds['humidity'],
-            ))
-
-        # Wind speed
-        if wind_speed_ms is not None and 'wind_speed' in self.thresholds:
-            score, level = self.calculate_parameter_score(wind_speed_ms, self.thresholds['wind_speed'])
-            parameter_scores.append(RiskScore(
-                parameter='wind_speed',
-                value=wind_speed_ms,
-                score=score,
-                level=level,
-                threshold=self.thresholds['wind_speed'],
-            ))
-
-        # Vibration
-        if vibration_g is not None and 'vibration' in self.thresholds:
-            score, level = self.calculate_parameter_score(vibration_g, self.thresholds['vibration'])
-            parameter_scores.append(RiskScore(
-                parameter='vibration',
-                value=vibration_g,
-                score=score,
-                level=level,
-                threshold=self.thresholds['vibration'],
-            ))
+        unavailable = []
+        for parameter, value in readings.items():
+            if (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value < minimum[parameter]
+                or (parameter == "humidity" and value > 100)
+                or (parameter == "pressure" and value == 0)
+                or parameter not in self.thresholds
+            ):
+                unavailable.append(parameter)
+                continue
+            threshold = self.thresholds[parameter]
+            score, level = self.calculate_parameter_score(value, threshold)
+            parameter_scores.append(RiskScore(parameter, value, score, level, threshold))
 
         # Calculate weighted overall score
         overall_score = 0.0
@@ -324,16 +295,22 @@ class RiskCalculator:
                 overall_level = RiskLevel(level_config['name'])
                 break
 
-        # Get recommendations
-        recommendations = self.recommendations.get(overall_level.value, [])
+        critical = [ps.parameter for ps in parameter_scores if ps.level == RiskLevel.CRITICAL]
+        if critical:
+            overall_level = RiskLevel.CRITICAL
+        elif unavailable:
+            overall_level = None
+        recommendations = self.recommendations.get(overall_level.value, []) if overall_level else []
 
         return RiskAssessment(
-            overall_score=overall_score,
+            overall_score=None if unavailable else max(0.0, min(1.0, overall_score)),
             overall_level=overall_level,
             parameter_scores=parameter_scores,
             weights=self.weights.copy(),
             timestamp=time.time(),
             recommendations=recommendations,
+            unavailable_parameters=unavailable,
+            critical_parameters=critical,
         )
 
     def assess_from_data(self, data: Dict[str, Any]) -> RiskAssessment:

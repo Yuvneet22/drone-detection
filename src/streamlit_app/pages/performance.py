@@ -8,7 +8,8 @@ import plotly.graph_objects as go
 import pandas as pd
 from typing import Dict, Any, List
 
-from src.streamlit_app.components.sidebar import api_request
+from src.streamlit_app.components.operations import kpi_card, panel_heading
+from src.streamlit_app.components.sidebar import api_request, get_detection_config
 
 
 API_BASE_URL = "http://localhost:8000/api/v1"
@@ -16,28 +17,100 @@ API_BASE_URL = "http://localhost:8000/api/v1"
 
 def render():
     """Render the performance monitoring page."""
-    st.markdown('<h1 class="main-header">⚡ Performance Monitoring</h1>', unsafe_allow_html=True)
+    st.markdown('<h1 class="main-header">Performance Monitoring</h1>', unsafe_allow_html=True)
 
-    # Tabs
-    tab1, tab2, tab3 = st.tabs(["🏃 Benchmark", "📊 Model Metrics", "💻 System Resources"])
+    models = api_request("GET", "/detect/models") or {}
+    active = models.get("active_model")
+    active_name = next((model["name"] for model in models.get("models", [])
+                        if model["id"] == active), active or "Unavailable")
+    settings = get_detection_config()
+    recent = api_request("GET", "/detect/results/latest") or {}
+    records = recent.get("results", [])
+    timings = [row["inference_time_ms"] for row in records
+               if row.get("model_id") == active and (row.get("inference_time_ms") or 0) > 0]
+    mean_ms = sum(timings) / len(timings) if timings else None
+    history = api_request("GET", "/comparison/history?limit=5") or {}
+    metrics = {}
+    for job in history.get("history", []):
+        if job.get("status") in {"COMPLETED", "PARTIAL"}:
+            result = api_request("GET", f"/comparison/metrics/{job['job_id']}") or {}
+            metrics = next((row for row in result.get("metrics", []) if row.get("model_id") == active
+                            and row.get("evaluation", {}).get("source") == "local_coco_v1"), {})
+            if metrics:
+                st.caption(f"Accuracy source - {job.get('dataset_name', 'Evaluation dataset')} - job {job['job_id']}")
+                break
 
-    with tab1:
-        render_benchmark()
+    for column, (label, value) in zip(st.columns(5), [
+        ("Precision", f"{metrics['precision']:.1%}" if metrics.get("precision") is not None else "Not evaluated"),
+        ("Recall", f"{metrics['recall']:.1%}" if metrics.get("recall") is not None else "Not evaluated"),
+        ("mAP@50", f"{metrics['mAP50']:.1%}" if metrics.get("mAP50") is not None else "Not evaluated"),
+        ("Estimated detector FPS", f"{1000 / mean_ms:.1f}" if mean_ms is not None else "Unavailable"),
+        ("Mean inference", f"{mean_ms:.1f} ms" if mean_ms is not None else "Unavailable"),
+    ]):
+        with column:
+            kpi_card(label, value)
 
-    with tab2:
+    confidence, inference, current = st.columns([1.2, 1.2, .9], gap="medium")
+    with confidence, st.container(border=True):
+        panel_heading("Detection Confidence", "Recent recorded boxes")
+        values = [row.get("max_confidence") for row in reversed(records)
+                  if row.get("num_detections") and row.get("max_confidence") is not None]
+        if values:
+            st.line_chart(pd.Series(values, name="Confidence"), height=220, color="#a4bd79")
+        else:
+            st.info("No recorded detections with confidence scores.")
+    with inference, st.container(border=True):
+        panel_heading("Detector Rate History", "Derived from inference time")
+        values = [1000 / row["inference_time_ms"] for row in reversed(records)
+                  if row.get("model_id") == active and (row.get("inference_time_ms") or 0) > 0]
+        if values:
+            st.line_chart(pd.Series(values, name="Estimated detector FPS"), height=220, color="#a4bd79")
+        else:
+            st.info("No recorded inference timings.")
+
+    with current, st.container(border=True):
+        panel_heading("Current Model")
+        st.write(active_name)
+        st.table({
+            "Setting": ["Input resolution", "Confidence threshold", "IoU threshold", "Detection limit"],
+            "Value": ["Detector-managed", f"{settings['conf_thres']:.2f}", f"{settings['iou_thres']:.2f}", str(settings["max_det"])],
+        })
+        st.caption("Thresholds from Settings. Estimated FPS excludes capture and display overhead.")
+
+    measured_panel, history_panel = st.columns([1, 1], gap="small")
+    with measured_panel, st.container(border=True):
+        panel_heading("Model Performance Comparison", "Measured results")
         render_model_metrics()
+    with history_panel, st.container(border=True):
+        panel_heading("Recent Detection Logs")
+        if records:
+            fields = {"timestamp": "Time", "media_type": "Source", "model_id": "Model",
+                      "num_detections": "Detections", "max_confidence": "Max confidence",
+                      "inference_time_ms": "Inference (ms)"}
+            rows = pd.DataFrame(records).reindex(columns=list(fields)).rename(columns=fields)
+            st.dataframe(rows.head(10), hide_index=True)
+            st.download_button("Export CSV", rows.to_csv(index=False), "recent-detections.csv", "text/csv")
+        else:
+            st.info("No detection logs available.")
 
-    with tab3:
+    benchmark_tab, resources_tab = st.tabs(["Run Benchmark", "System Resources"])
+    with benchmark_tab, st.container(border=True):
+        render_benchmark()
+    with resources_tab, st.container(border=True):
         render_system_resources()
 
 
 def render_benchmark():
     """Render model benchmarking interface."""
-    st.markdown("### 🏃 Model Benchmarking")
+    st.markdown("### Model Benchmarking")
 
     # Get available models
     models_data = api_request("GET", "/models")
-    models = models_data.get('models', []) if models_data else []
+    models = (
+        models_data.get('models', [])
+        if isinstance(models_data, dict)
+        else models_data if isinstance(models_data, list) else []
+    )
 
     if not models:
         st.warning("No models available")
@@ -45,18 +118,13 @@ def render_benchmark():
 
     model_options = {m['id']: f"{m['name']} ({m['type']})" for m in models}
 
-    col1, col2 = st.columns(2)
-    with col1:
-        selected_models = st.multiselect(
-            "Select Models",
-            options=list(model_options.keys()),
-            format_func=lambda x: model_options[x],
-            default=[m['id'] for m in models[:3]],
-        )
-    with col2:
-        st.markdown("")  # spacing
-        st.markdown("")  # spacing
-        compare_all = st.checkbox("Compare All Models", value=False)
+    selected_models = st.multiselect(
+        "Select Models",
+        options=list(model_options.keys()),
+        format_func=lambda model_id: model_options[model_id],
+        default=[model['id'] for model in models[:3]],
+    )
+    compare_all = st.checkbox("Compare All Models", value=False)
 
     if compare_all:
         selected_models = list(model_options.keys())
@@ -114,7 +182,11 @@ def display_benchmark_results(results: Dict[str, Any]):
     failed = [r for r in data if 'error' in r]
 
     if failed:
-        st.warning(f"Failed benchmarks: {', '.join([r['model_id'] for r in failed])}")
+        details = "\n".join(
+            f"- {result.get('model_name', result['model_id'])}: {result['error']}"
+            for result in failed
+        )
+        st.warning(f"Benchmark errors:\n{details}")
 
     if not successful:
         st.error("All benchmarks failed")
@@ -186,7 +258,7 @@ def display_benchmark_results(results: Dict[str, Any]):
         yaxis_title="Time (ms)",
         height=400,
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     # FPS chart
     fig = px.bar(
@@ -195,7 +267,7 @@ def display_benchmark_results(results: Dict[str, Any]):
         text='FPS',
     )
     fig.update_traces(texttemplate='%{text:.1f}', textposition='outside')
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     # Latency distribution (box plot style)
     st.markdown("#### Latency Distribution")
@@ -213,7 +285,7 @@ def display_benchmark_results(results: Dict[str, Any]):
         yaxis_title="Time (ms)",
         height=400,
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     # Detailed table
     st.markdown("#### Detailed Results")
@@ -228,7 +300,7 @@ def display_benchmark_results(results: Dict[str, Any]):
             'P99 (ms)': '{:.2f}',
             'FPS': '{:.1f}',
         }),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -242,7 +314,7 @@ def render_model_metrics():
     jobs = history.get('history', []) if history else []
 
     if not jobs:
-        st.info("No comparison jobs found. Run a comparison first.")
+        st.info("Not evaluated")
         return
 
     # Job selector
@@ -257,7 +329,13 @@ def render_model_metrics():
         metrics = api_request("GET", f"/comparison/metrics/{job_id}")
 
         if metrics and metrics.get('metrics'):
-            display_model_metrics(metrics['metrics'])
+            rows = metrics["metrics"]
+            st.dataframe([{label: row.get(key) for label, key in {
+                "Model": "model_name", "Precision": "precision", "Recall": "recall",
+                "F1": "f1_score", "mAP@50": "mAP50", "mAP@50-95": "mAP50_95",
+            }.items()} for row in rows], hide_index=True)
+        else:
+            st.info("Not evaluated")
 
 
 def display_model_metrics(metrics: List[Dict[str, Any]]):
@@ -294,7 +372,7 @@ def display_model_metrics(metrics: List[Dict[str, Any]]):
             'Size (MB)': '{:.1f}',
         }).background_gradient(cmap='RdYlGn', subset=['Precision', 'Recall', 'F1-Score', 'mAP@0.5', 'mAP@0.5:0.95'])
         .background_gradient(cmap='RdYlGn_r', subset=['Inference (ms)']),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -319,7 +397,7 @@ def display_model_metrics(metrics: List[Dict[str, Any]]):
         showlegend=True,
         height=500,
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     # Speed vs Accuracy
     st.markdown("#### Speed vs Accuracy Trade-off")
@@ -337,7 +415,7 @@ def display_model_metrics(metrics: List[Dict[str, Any]]):
     fig.update_traces(textposition='top center')
     fig.update_xaxes(title="Inference Time (ms) →")
     fig.update_yaxes(title="mAP@0.5 →")
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 
 def render_system_resources():
@@ -361,7 +439,7 @@ def render_system_resources():
                 title="CPU Usage per Core",
             )
             fig.update_layout(height=200, showlegend=False)
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
         with col2:
             # Memory
@@ -378,7 +456,7 @@ def render_system_resources():
                        'bar': {'color': "#1f77b4"}},
             ))
             fig.update_layout(height=200)
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
         # Disk
         disk = psutil.disk_usage('/')

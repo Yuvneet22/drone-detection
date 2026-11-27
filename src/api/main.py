@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.openapi.docs import get_swagger_ui_html, get_redoc_html
 
-from src.api.routes import detection, models, environmental, risk, comparison, health
+from src.api.routes import detection, models, environmental, risk, comparison, health, image_assessment
 from src.api.dependencies import get_database
 from src.utils.config import get_config
 from src.utils.logging import get_logger, setup_logging
@@ -77,6 +77,7 @@ def create_app() -> FastAPI:
     app.include_router(models.router, prefix="/api/v1/models", tags=["Models"])
     app.include_router(environmental.router, prefix="/api/v1/environmental", tags=["Environmental"])
     app.include_router(risk.router, prefix="/api/v1/risk", tags=["Risk Assessment"])
+    app.include_router(image_assessment.router, prefix="/api/v1/image-assessment", tags=["Image Assessment"])
     app.include_router(comparison.router, prefix="/api/v1/comparison", tags=["Model Comparison"])
 
     # Custom docs endpoints

@@ -272,6 +272,16 @@ python scripts/training/train_faster_rcnn.py \
 python scripts/training/train_all.py --dataset visdrone
 ```
 
+### Annotated video detection
+
+Install FFmpeg and FFprobe on the FastAPI machine and make both available on
+its PATH. The FFmpeg build needs the `fsync` filter and the `libx264` encoder.
+
+In **Detection ? Video Detection**, upload a clip and start a job. Every source
+frame stays in the annotated MP4. The sampling setting controls which frames
+the detector analyzes. The source clip, job, and annotated output remain
+available when switching pages within the same Streamlit session.
+
 ### Evaluate Models
 
 ```bash

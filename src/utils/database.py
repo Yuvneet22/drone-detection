@@ -15,6 +15,7 @@ from sqlalchemy.orm import (
     declarative_base, sessionmaker, Session, relationship,
     declared_attr
 )
+from sqlalchemy.engine import make_url
 from sqlalchemy.pool import StaticPool
 
 from src.utils.config import get_config
@@ -300,11 +301,12 @@ class DatabaseManager:
         engine_options = {
             "echo": self.config.get('database.echo', False),
         }
-        if 'sqlite' in database_url:
-            engine_options.update({
-                "poolclass": StaticPool,
-                "connect_args": {"check_same_thread": False},
-            })
+        url = make_url(database_url)
+        if url.get_backend_name() == "sqlite":
+            engine_options["connect_args"] = {"check_same_thread": False}
+            # Only an in-memory database needs every session to share one connection.
+            if url.database in (None, "", ":memory:"):
+                engine_options["poolclass"] = StaticPool
         else:
             engine_options.update({
                 "pool_size": self.config.get('database.pool_size', 5),

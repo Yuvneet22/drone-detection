@@ -1,8 +1,10 @@
+
 """
 Health check endpoints.
 """
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
+from sqlalchemy import text
 
 from src.api.dependencies import get_database
 from src.utils.config import get_config
@@ -33,7 +35,7 @@ async def detailed_health_check(db: Session = Depends(get_database)):
     # Check database
     db_status = "healthy"
     try:
-        db.execute("SELECT 1")
+        db.execute(text("SELECT 1"))
     except Exception as e:
         db_status = f"unhealthy: {str(e)}"
 
@@ -66,7 +68,7 @@ async def detailed_health_check(db: Session = Depends(get_database)):
 async def readiness_check(db: Session = Depends(get_database)):
     """Kubernetes readiness probe."""
     try:
-        db.execute("SELECT 1")
+        db.execute(text("SELECT 1"))
         return {"status": "ready"}
     except Exception:
         return {"status": "not ready"}, 503

@@ -13,6 +13,15 @@ from src.utils.logging import get_logger
 logger = get_logger(__name__)
 
 
+def prediction_precision_options(half: bool) -> Dict[str, Any]:
+    """Express the requested prediction precision for the installed Ultralytics."""
+    from ultralytics.cfg import DEFAULT_CFG_DICT
+
+    if "quantize" in DEFAULT_CFG_DICT:
+        return {"quantize": 16 if half else None}
+    return {"half": half}
+
+
 @ModelFactory.register("yolo")
 class YOLODetector(BaseDetector):
     """YOLO detector using Ultralytics YOLO."""
@@ -100,12 +109,11 @@ class YOLODetector(BaseDetector):
             conf=conf_thres,
             iou=iou_thres,
             max_det=max_det,
-            half=self.half,
             device=self.device if self.device != "auto" else None,
             agnostic_nms=self.agnostic_nms,
             augment=self.augment,
             verbose=False,
-            **kwargs
+            **{**prediction_precision_options(self.half), **kwargs}
         )
 
         inference_time = (time.perf_counter() - start_time) * 1000  # ms
@@ -152,12 +160,11 @@ class YOLODetector(BaseDetector):
             conf=conf_thres,
             iou=iou_thres,
             max_det=max_det,
-            half=self.half,
             device=self.device if self.device != "auto" else None,
             agnostic_nms=self.agnostic_nms,
             augment=self.augment,
             verbose=False,
-            **kwargs
+            **{**prediction_precision_options(self.half), **kwargs}
         )
 
         total_time = (time.perf_counter() - start_time) * 1000  # ms
@@ -315,8 +322,8 @@ class YOLODetector(BaseDetector):
         results = self._ultralytics_model.train(**train_args)
 
         return {
-            'best_mAP50': float(results.results_dict.get('metrics/mAP50(B)', 0)),
-            'best_mAP50_95': float(results.results_dict.get('metrics/mAP50-95(B)', 0)),
+            'best_mAP50': float(results.results_dict['metrics/mAP50(B)']),
+            'best_mAP50_95': float(results.results_dict['metrics/mAP50-95(B)']),
             'best_epoch': int(results.best_epoch) if hasattr(results, 'best_epoch') else -1,
             'weights_path': str(results.save_dir / 'weights' / 'best.pt'),
         }
@@ -343,8 +350,8 @@ class YOLODetector(BaseDetector):
         results = self._ultralytics_model.val(**val_args)
 
         return {
-            'mAP50': float(results.results_dict.get('metrics/mAP50(B)', 0)),
-            'mAP50_95': float(results.results_dict.get('metrics/mAP50-95(B)', 0)),
-            'precision': float(results.results_dict.get('metrics/precision(B)', 0)),
-            'recall': float(results.results_dict.get('metrics/recall(B)', 0)),
+            'mAP50': float(results.results_dict['metrics/mAP50(B)']),
+            'mAP50_95': float(results.results_dict['metrics/mAP50-95(B)']),
+            'precision': float(results.results_dict['metrics/precision(B)']),
+            'recall': float(results.results_dict['metrics/recall(B)']),
         }

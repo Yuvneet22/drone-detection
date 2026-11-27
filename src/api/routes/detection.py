@@ -3,6 +3,14 @@ Detection API endpoints.
 """
 import os
 import uuid
+import shutil
+import subprocess
+import math
+import json
+from contextlib import suppress
+from threading import Lock
+
+import anyio
 import time
 import logging
 from typing import List, Optional
@@ -11,9 +19,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 from fastapi import APIRouter, File, UploadFile, Form, HTTPException, BackgroundTasks, Depends, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy import or_
+from sqlalchemy.orm import Session, selectinload
 
 from src.api.dependencies import get_database, get_current_model
 from src.utils.config import get_config
@@ -33,6 +42,17 @@ router = APIRouter()
 # Active model instance
 _active_detector = None
 _active_model_id = get_config().get('default_model', 'yolo11n')
+
+
+# One video at a time avoids competing CPU inference jobs in this API worker.
+_video_worker = anyio.CapacityLimiter(1)
+_video_jobs = {}
+_video_jobs_lock = Lock()
+
+
+def _update_video_job(job_id: str, **fields):
+    with _video_jobs_lock:
+        _video_jobs[job_id].update(fields)
 
 
 class DetectionResponse(BaseModel):
@@ -104,6 +124,8 @@ async def list_models():
             'name': model['name'],
             'type': model['type'],
             'description': model['description'],
+            'checkpoint_available': bool(model.get('weights') and (config.project_root / model['weights']).is_file()),
+            'training_status': model.get('training_status', 'unverified'),
             'params_m': model.get('params_m'),
             'flops_b': model.get('flops_b'),
         })
@@ -220,7 +242,7 @@ async def detect_image(
                 session.add(bbox)
 
             session.commit()
-            detection_id = detection_record.id
+
         finally:
             session.close()
 
@@ -298,15 +320,14 @@ async def detect_frame(
 
 
 @router.post("/video")
-async def detect_video(
+def detect_video(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     model_id: Optional[str] = Form(None),
     conf_thres: float = Form(0.25),
     iou_thres: float = Form(0.45),
     max_det: int = Form(300),
-    sample_rate: int = Form(1),  # Process every Nth frame
-    db: Session = Depends(get_database),
+    sample_rate: int = Form(1, ge=1),  # Process every Nth frame
 ):
     """Start video detection job (async)."""
     # Validate file type
@@ -323,9 +344,33 @@ async def detect_video(
     temp_dir.mkdir(parents=True, exist_ok=True)
     video_path = temp_dir / f"{job_id}{file_ext}"
 
-    content = await file.read()
-    with open(video_path, "wb") as f:
-        f.write(content)
+    try:
+        with video_path.open("wb") as destination:
+            shutil.copyfileobj(file.file, destination)
+    except OSError:
+        video_path.unlink(missing_ok=True)
+        raise
+
+    with _video_jobs_lock:
+        finished = [
+            key for key, state in _video_jobs.items()
+            if state["status"] in ("completed", "failed")
+        ]
+        for key in finished[:-100]:
+            del _video_jobs[key]
+        _video_jobs[job_id] = {
+            "status": "queued",
+            "model_id": model_id,
+            "decoded_frames": 0,
+            "processed_frames": 0,
+            "total_frames": None,
+            "error": None,
+            "source_path": str(video_path),
+            "sample_rate": sample_rate,
+            "drone_detections": 0,
+            "frames_with_drones": 0,
+            "annotated_ready": False,
+        }
 
     # Queue background processing
     background_tasks.add_task(
@@ -356,31 +401,114 @@ async def process_video_job(
     max_det: int,
     sample_rate: int,
 ):
-    """Background task to process video."""
-    import cv2
+    await anyio.to_thread.run_sync(
+        _process_video_job, job_id, video_path, model_id, conf_thres,
+        iou_thres, max_det, sample_rate, limiter=_video_worker,
+    )
 
+
+def _write_video_timing(video_path: str, timing_path: Path):
+    """Map raw frame indexes back to the source presentation timestamps."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise RuntimeError("FFprobe must be on PATH to preserve source video timestamps")
+    probe = subprocess.run(
+        [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=time_base,duration_ts:frame=best_effort_timestamp,duration,pkt_duration",
+         "-of", "json", video_path],
+        capture_output=True, text=True, check=True, timeout=120,
+    )
+    metadata = json.loads(probe.stdout)
+    frames = metadata.get("frames", [])
+    if not frames:
+        raise ValueError("FFprobe found no decodable video frames")
+    stream = metadata["streams"][0]
+    time_base = stream["time_base"]
+    origin = frames[0]["best_effort_timestamp"]
+    with timing_path.open("w", encoding="ascii") as mapping:
+        for index, frame in enumerate(frames):
+            mapping.write(f"{index} {frame['best_effort_timestamp'] - origin} {time_base}\n")
+    final_duration = stream.get("duration_ts", 0) - (frames[-1]["best_effort_timestamp"] - origin)
+    if final_duration <= 0:
+        final_duration = frames[-1].get("duration") or frames[-1].get("pkt_duration")
+    return len(frames), time_base, final_duration
+
+
+def _draw_video_boxes(frame, detections):
+    height, width = frame.shape[:2]
+    for det in detections:
+        x1, x2 = (max(0, min(width - 1, round(x))) for x in (det.x_min, det.x_max))
+        y1, y2 = (max(0, min(height - 1, round(y))) for y in (det.y_min, det.y_max))
+        color = (38, 190, 255)
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+        cv2.putText(frame, f"{det.class_name} {det.confidence:.2f}", (x1, max(18, y1 - 5)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2, cv2.LINE_AA)
+
+
+def _process_video_job(
+    job_id: str,
+    video_path: str,
+    model_id: str,
+    conf_thres: float,
+    iou_thres: float,
+    max_det: int,
+    sample_rate: int,
+):
+    """Decode, infer, and commit video frames outside the API event loop."""
+    cap = None
+    encoder = None
+    output = Path(video_path).with_suffix(".annotated.mp4")
+    pending = output.with_suffix(".partial.mp4")
+    timing_path = output.with_suffix(".timing.txt")
+    _update_video_job(job_id, status="running")
     try:
-        detector = get_detector(model_id)
         cap = cv2.VideoCapture(video_path)
-
         if not cap.isOpened():
-            logger.error(f"Failed to open video: {video_path}")
-            return
+            raise ValueError("Could not open or decode the uploaded video")
 
-        fps = cap.get(cv2.CAP_PROP_FPS)
         frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-
+        _update_video_job(job_id, total_frames=frame_count if frame_count > 0 else None)
+        detector = get_detector(model_id)
+        model_type = _get_model_type(model_id)
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        if not math.isfinite(fps) or fps <= 0:
+            raise ValueError("The source video has no usable frame rate")
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise RuntimeError("FFmpeg must be on PATH to create an annotated MP4")
+        probe_frames, time_base, final_duration = _write_video_timing(video_path, timing_path)
+        _update_video_job(job_id, total_frames=probe_frames, reported_frames=frame_count or None)
         frame_idx = 0
+        drone_detections = 0
+        frames_with_drones = 0
+        last_preview = 0
         processed_count = 0
-
         db_manager = get_db_manager()
 
         while cap.isOpened():
             ret, frame = cap.read()
             if not ret:
                 break
+
+            if encoder is None:
+                height, width = frame.shape[:2]
+                duration_options = []
+                if final_duration and final_duration > 0:
+                    duration_options = [
+                        "-bsf:v", f"setts=duration='if(eq(N,{probe_frames - 1}),{final_duration},DURATION)'",
+                    ]
+                encoder = subprocess.Popen(
+                    [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                     "-f", "rawvideo", "-pixel_format", "bgr24", "-video_size", f"{width}x{height}",
+                     "-framerate", str(fps), "-i", "pipe:0", "-i", str(Path(video_path).resolve()),
+                     "-map", "0:v:0", "-map", "1:a:0?", "-map_metadata", "-1",
+                     "-c:v", "libx264", "-threads", "2", "-preset", "fast", "-bf", "0",
+                     "-vf", f"fsync=file={timing_path.name},pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                     "-fps_mode", "passthrough", "-enc_time_base", time_base,
+                     "-pix_fmt", "yuv420p", *duration_options,
+                     "-c:a", "aac", "-movflags", "+faststart", str(pending.resolve())],
+                    stdin=subprocess.PIPE, cwd=timing_path.parent,
+                )
 
             if frame_idx % sample_rate == 0:
                 # Run inference
@@ -399,7 +527,7 @@ async def process_video_job(
                         source_path=video_path,
                         frame_number=frame_idx,
                         model_id=model_id,
-                        model_type=_get_model_type(model_id),
+                        model_type=model_type,
                         num_detections=len(result.detections),
                         max_confidence=result.get_max_confidence(),
                         avg_confidence=result.get_avg_confidence(),
@@ -429,36 +557,113 @@ async def process_video_job(
                 finally:
                     session.close()
 
+                drone_count = sum(det.class_name.casefold() == "drone" for det in result.detections)
+                drone_detections += drone_count
+                frames_with_drones += bool(drone_count)
+                _draw_video_boxes(frame, result.detections)
+                if time.monotonic() - last_preview >= 0.75:
+                    ok, jpeg = cv2.imencode(".jpg", frame)
+                    if ok:
+                        with _video_jobs_lock:
+                            _video_jobs[job_id]["preview_jpeg"] = jpeg.tobytes()
+                        last_preview = time.monotonic()
                 processed_count += 1
 
+            encoder.stdin.write(frame.tobytes())
             frame_idx += 1
+            _update_video_job(
+                job_id, decoded_frames=frame_idx, processed_frames=processed_count,
+                drone_detections=drone_detections, frames_with_drones=frames_with_drones,
+            )
 
-        cap.release()
+        if not frame_idx:
+            raise ValueError("No decodable frames in the uploaded video")
+        if frame_idx != probe_frames:
+            raise ValueError(f"Decoder returned {frame_idx} frames but timing metadata has {probe_frames}.")
+        if frame_count > 0 and frame_idx < frame_count:
+            _update_video_job(job_id, warning=f"Decoder returned {frame_idx} of {frame_count} reported frames. The source frame count may be inaccurate or the video may be truncated.")
+        encoder.stdin.close()
+        if encoder.wait(timeout=60) != 0:
+            raise RuntimeError("FFmpeg failed to encode the annotated video")
+        pending.replace(output)
+        _update_video_job(job_id, status="completed", annotated_ready=True)
         logger.info(f"Video job {job_id} completed: {processed_count} frames processed")
 
-    except Exception as e:
-        logger.error(f"Video processing failed for job {job_id}: {e}")
+    except Exception as exc:
+        logger.exception("Video processing failed for job %s", job_id)
+        _update_video_job(job_id, status="failed", error=str(exc))
+    finally:
+        if cap is not None:
+            cap.release()
+        if encoder is not None:
+            if encoder.poll() is None:
+                encoder.kill()
+                encoder.wait()
+            with suppress(BrokenPipeError):
+                encoder.stdin.close()
+        pending.unlink(missing_ok=True)
+        timing_path.unlink(missing_ok=True)
+        with _video_jobs_lock:
+            _video_jobs[job_id].pop("preview_jpeg", None)
 
 
-@router.get("/results/{job_id}")
-async def get_detection_results(job_id: str, db: Session = Depends(get_database)):
-    """Get detection results by job ID."""
-    # For now, return latest detections for the model
-    # In production, would track by job_id
+@router.get("/video/{job_id}/annotated")
+def get_annotated_video(job_id: uuid.UUID):
+    path = Path("data/temp") / f"{job_id}.annotated.mp4"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Annotated video is unavailable")
+    return FileResponse(path, media_type="video/mp4", filename=f"{job_id}-annotated.mp4")
+
+
+@router.get("/video/{job_id}/preview")
+def get_video_preview(job_id: uuid.UUID):
+    with _video_jobs_lock:
+        jpeg = _video_jobs.get(str(job_id), {}).get("preview_jpeg")
+    if jpeg is None:
+        raise HTTPException(status_code=404, detail="Annotated preview is unavailable")
+    return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/results/{result_key}")
+def get_detection_results(result_key: str, include_results: bool = True, job_id: Optional[str] = None):
+    """Return recent detections or the latest records for a tracked video."""
+    job_id = (job_id or "latest") if result_key == "latest" else result_key
+    with _video_jobs_lock:
+        job = _video_jobs.get(job_id, {}).copy()
+    job.pop("preview_jpeg", None)
+    source_path = job.pop("source_path", None)
+    if not include_results:
+        if not job:
+            raise HTTPException(status_code=404, detail="Video job status is unavailable")
+        return {"job_id": job_id, **job}
     db_manager = get_db_manager()
     session = db_manager.get_session_sync()
     try:
-        detections = session.query(Detection).order_by(Detection.timestamp.desc()).limit(50).all()
+        query = session.query(Detection).options(selectinload(Detection.bounding_boxes))
+        query = query.filter(Detection.num_detections > 0)
+        if source_path:
+            query = query.filter(Detection.source_path == source_path)
+        elif job_id != "latest":
+            try:
+                safe_id = str(uuid.UUID(job_id))
+            except ValueError:
+                raise HTTPException(status_code=404, detail="Unknown detection job")
+            query = query.filter(Detection.media_type == MediaType.VIDEO, or_(
+                Detection.source_path.like(f"%/{safe_id}.%"),
+                Detection.source_path.like(f"%\\{safe_id}.%"),
+            ))
+        detections = query.order_by(Detection.timestamp.desc()).limit(50).all()
 
         results = []
         for det in detections:
-            bboxes = session.query(BoundingBox).filter(BoundingBox.detection_id == det.id).all()
+            bboxes = det.bounding_boxes
             results.append({
                 "id": det.id,
                 "timestamp": det.timestamp.isoformat(),
                 "media_type": det.media_type,
                 "model_id": det.model_id,
                 "frame_number": det.frame_number,
+                "job_id": Path(det.source_path).stem if det.media_type == MediaType.VIDEO and det.source_path else None,
                 "num_detections": det.num_detections,
                 "max_confidence": det.max_confidence,
                 "avg_confidence": det.avg_confidence,
@@ -475,7 +680,7 @@ async def get_detection_results(job_id: str, db: Session = Depends(get_database)
                 ],
             })
 
-        return {"job_id": job_id, "results": results}
+        return {"job_id": job_id, **job, "results": results}
     finally:
         session.close()
 

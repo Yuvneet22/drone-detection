@@ -2,6 +2,7 @@
 Environmental Sensor Manager
 Coordinates all environmental sensors and provides unified interface.
 """
+import json
 import time
 import logging
 import threading
@@ -10,9 +11,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 
-from src.environmental.sensors.bme280 import BME280Base, create_bme280, BME280Reading
-from src.environmental.sensors.mpu6050 import MPU6050Base, create_mpu6050, MPU6050Reading
-from src.environmental.sensors.anemometer import AnemometerBase, create_anemometer, AnemometerReading
+from src.environmental.sensors.bme280 import BME280Base, BME280Mock, create_bme280, BME280Reading
+from src.environmental.sensors.mpu6050 import MPU6050Base, MPU6050Mock, create_mpu6050, MPU6050Reading
+from src.environmental.sensors.anemometer import AnemometerBase, AnemometerMock, create_anemometer, AnemometerReading
+from src.environmental.risk.risk_calculator import RiskAssessment, create_risk_calculator
 from src.utils.config import get_config
 from src.utils.logging import get_logger
 from src.utils.database import EnvironmentalReading, get_db_manager
@@ -31,6 +33,8 @@ class EnvironmentalData:
     anemometer: Optional[AnemometerReading] = None
     risk_score: Optional[float] = None
     risk_level: Optional[str] = None
+    assessment: Optional[RiskAssessment] = None
+    sensor_sources: Dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         result = {
@@ -45,7 +49,6 @@ class EnvironmentalData:
 
         if self.mpu6050:
             result['vibration_g'] = self.mpu6050.vibration_magnitude
-            result['temperature_c'] = self.mpu6050.temperature_c  # May override BME280
 
         if self.anemometer:
             result['wind_speed_ms'] = self.anemometer.wind_speed_ms
@@ -63,21 +66,12 @@ class EnvironmentalData:
             timestamp=datetime.fromtimestamp(self.timestamp),
         )
 
-        if self.bme280:
-            record.temperature_c = self.bme280.temperature_c
-            record.pressure_hpa = self.bme280.pressure_hpa
-            record.humidity_percent = self.bme280.humidity_percent
-
-        if self.mpu6050:
-            record.vibration_g = self.mpu6050.vibration_magnitude
-
-        if self.anemometer:
-            record.wind_speed_ms = self.anemometer.wind_speed_ms
-
-        if self.risk_score is not None:
-            record.risk_score = self.risk_score
-        if self.risk_level is not None:
-            record.risk_level = self.risk_level
+        values = self.to_dict()
+        for key in ("temperature_c", "pressure_hpa", "humidity_percent", "vibration_g",
+                    "wind_speed_ms", "risk_score", "risk_level"):
+            setattr(record, key, values.get(key))
+        if self.sensor_sources:
+            record.raw_data = json.dumps({"sensor_sources": self.sensor_sources})
 
         return record
 
@@ -88,6 +82,8 @@ class SensorManager:
     def __init__(self, config: Optional[Dict] = None, mock: bool = False):
         self.config = config or get_config().load_config("sensors.yaml", "environmental")
         self.mock = mock or self.config.get('hardware', {}).get('simulation_mode', True)
+
+        self._risk_calculator = create_risk_calculator(self.config)
 
         # Initialize sensors
         self.bme280: Optional[BME280Base] = None
@@ -255,16 +251,27 @@ class SensorManager:
             except Exception as e:
                 logger.error(f"Anemometer read error: {e}")
 
+        for name, sensor, mock_type in (
+            ("bme280", self.bme280, BME280Mock),
+            ("mpu6050", self.mpu6050, MPU6050Mock),
+            ("anemometer", self.anemometer, AnemometerMock),
+        ):
+            if getattr(data, name) is not None:
+                data.sensor_sources[name] = "mock" if isinstance(sensor, mock_type) else "hardware"
+
+        data.assessment = self._risk_calculator.assess_from_data(data.to_dict())
+        data.assessment.timestamp = data.timestamp
+        data.risk_score = data.assessment.overall_score
+        level = data.assessment.overall_level
+        data.risk_level = level.value if level else None
         return data
 
     def _store_in_database(self, data: EnvironmentalData) -> None:
         """Store environmental data in database."""
         try:
-            session = self._db_manager.get_session_sync()
-            record = data.to_db_record()
-            session.add(record)
-            session.commit()
-            session.close()
+            with self._db_manager.get_session_sync() as session:
+                session.add(data.to_db_record())
+                session.commit()
         except Exception as e:
             logger.error(f"Database storage error: {e}")
 
@@ -311,15 +318,15 @@ class SensorManager:
         return {
             'bme280': {
                 'available': self.bme280 is not None and self.bme280.is_available(),
-                'type': 'mock' if self.mock else 'hardware',
+                'type': 'mock' if isinstance(self.bme280, BME280Mock) else 'hardware' if self.bme280 else 'unavailable',
             },
             'mpu6050': {
                 'available': self.mpu6050 is not None and self.mpu6050.is_available(),
-                'type': 'mock' if self.mock else 'hardware',
+                'type': 'mock' if isinstance(self.mpu6050, MPU6050Mock) else 'hardware' if self.mpu6050 else 'unavailable',
             },
             'anemometer': {
                 'available': self.anemometer is not None and self.anemometer.is_available(),
-                'type': 'mock' if self.mock else 'hardware',
+                'type': 'mock' if isinstance(self.anemometer, AnemometerMock) else 'hardware' if self.anemometer else 'unavailable',
             },
             'monitoring': self._running,
         }

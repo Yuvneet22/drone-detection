@@ -1,6 +1,7 @@
 """
 Model comparison API endpoints.
 """
+import asyncio
 import uuid
 import json
 import logging
@@ -46,6 +47,22 @@ class ComparisonResult(BaseModel):
     models: List[dict]
     best_model_id: str
     timestamp: float
+    status: str
+
+
+def comparison_dataset(config, name, split):
+    if split not in {"train", "val", "test"}:
+        raise ValueError(f"Unsupported dataset split: {split}")
+    if name == "dut_anti_uav":
+        if split != "test":
+            raise ValueError("DUT Anti-UAV is available only as the official test split")
+        return config.get_path("results_root") / "chapter_5_drone_accuracy" / "dut_test" / "dataset"
+
+    root = (config.get_path("data_root") / "datasets").resolve()
+    dataset = (root / name).resolve()
+    if dataset.parent != root:
+        raise ValueError("Dataset must be a named directory in data/datasets")
+    return dataset
 
 
 @router.post("/run", response_model=ComparisonJobResponse)
@@ -72,6 +89,26 @@ async def run_comparison(
                 break
         if not found:
             raise HTTPException(status_code=400, detail=f"Model not found: {model_id}")
+
+    if not valid_models:
+        raise HTTPException(status_code=400, detail="Choose at least one model")
+    if dataset_name == "dut_anti_uav" and any(model["id"] != "drone_yolo11n" for model in valid_models):
+        raise HTTPException(
+            status_code=400,
+            detail="Choose Drone YOLO11 Nano for DUT Anti-UAV. Use Quick Benchmark to compare speed.",
+        )
+
+
+    try:
+        dataset = comparison_dataset(config, dataset_name, dataset_split)
+        if not any(path.is_file() for path in (
+            dataset / dataset_split / "annotations.json",
+            dataset / "annotations" / f"{dataset_split}.json",
+        )):
+            raise ValueError(f"No labelled COCO annotations for {dataset_name} ({dataset_split}). "
+                             "Choose DUT Anti-UAV for the prepared test split.")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     job_id = str(uuid.uuid4())
     job_name = job_name or f"comparison_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
@@ -103,7 +140,7 @@ async def run_comparison(
     )
 
     return ComparisonJobResponse(
-        job_id=job_id,
+        job_id=str(job_db_id),
         status="queued",
         message="Comparison job started",
     )
@@ -117,17 +154,11 @@ async def run_comparison_job(
     dataset_split: str,
 ):
     """Background task to run model comparison."""
-    from src.detection.base import ModelFactory, InferenceResult
-    from src.utils.config import get_config
-    import torch
+    from src.detection.evaluation import evaluate_checkpoint
 
     config = get_config()
 
     try:
-        # Load dataset
-        # This is a placeholder - in reality, would load actual dataset
-        # For now, we'll simulate with synthetic data
-
         results = []
         best_map = -1
         best_model_id = None
@@ -136,26 +167,13 @@ async def run_comparison_job(
             model_id = model_config['id']
 
             try:
-                # Create detector
-                model_cfg = config.load_config(model_config['config'])
-                detector = ModelFactory.create(
-                    model_type=model_config['type'],
-                    model_id=model_id,
-                    config=model_cfg,
-                    device=config.get('inference.device', 'auto'),
-                    half=config.get('inference.half_precision', True),
+                dataset = comparison_dataset(config, dataset_name, dataset_split)
+                metrics = await asyncio.to_thread(
+                    evaluate_checkpoint,
+                    model_id, config.project_root / model_config["weights"], dataset, dataset_split,
+                    device=config.get("inference.device", "auto"),
                 )
-
-                # Load weights
-                weights_path = model_config.get('weights')
-                if weights_path:
-                    detector.load_model(weights_path)
-
-                # Run evaluation (simplified)
-                # In production, would use actual dataset
-                metrics = evaluate_model_on_dataset(
-                    detector, dataset_name, dataset_split
-                )
+                metrics.pop("predictions")
 
                 results.append({
                     "model_id": model_id,
@@ -184,7 +202,7 @@ async def run_comparison_job(
             # Update job
             job = session.query(ModelComparison).filter(ModelComparison.id == job_db_id).first()
             if job:
-                job.status = "COMPLETED"
+                job.status = comparison_status(results)
                 job.results_json = json.dumps(results)
                 job.best_model_id = best_model_id
 
@@ -212,7 +230,7 @@ async def run_comparison_job(
         finally:
             session.close()
 
-        logger.info(f"Comparison job {job_id} completed. Best model: {best_model_id}")
+        logger.info("Comparison job %s finished with status %s", job_id, comparison_status(results))
 
     except Exception as e:
         logger.error(f"Comparison job {job_id} failed: {e}")
@@ -230,62 +248,22 @@ async def run_comparison_job(
             session.close()
 
 
-def evaluate_model_on_dataset(detector, dataset_name: str, dataset_split: str) -> dict:
-    """Evaluate model on dataset. Placeholder for actual implementation."""
-    # This would use actual dataset loading and COCO evaluation
-    # For now, return mock metrics based on model type
+def verified(row):
+    return row.get("evaluation", {}).get("source") == "local_coco_v1"
 
-    model_type = detector.__class__.__name__.replace("Detector", "").lower()
 
-    # Mock metrics based on typical performance
-    mock_metrics = {
-        "yolo": {
-            "precision": 0.82,
-            "recall": 0.78,
-            "f1_score": 0.80,
-            "mAP50": 0.85,
-            "mAP50_95": 0.55,
-            "inference_time_ms": 12.5,
-            "fps": 80,
-            "parameters": 2600000,
-            "model_size_mb": 6.2,
-        },
-        "faster_rcnn": {
-            "precision": 0.85,
-            "recall": 0.80,
-            "f1_score": 0.82,
-            "mAP50": 0.88,
-            "mAP50_95": 0.58,
-            "inference_time_ms": 85.0,
-            "fps": 12,
-            "parameters": 41500000,
-            "model_size_mb": 160,
-        },
-        "ssd": {
-            "precision": 0.78,
-            "recall": 0.72,
-            "f1_score": 0.75,
-            "mAP50": 0.80,
-            "mAP50_95": 0.50,
-            "inference_time_ms": 25.0,
-            "fps": 40,
-            "parameters": 26200000,
-            "model_size_mb": 100,
-        },
-        "retinanet": {
-            "precision": 0.80,
-            "recall": 0.76,
-            "f1_score": 0.78,
-            "mAP50": 0.83,
-            "mAP50_95": 0.53,
-            "inference_time_ms": 45.0,
-            "fps": 22,
-            "parameters": 37700000,
-            "model_size_mb": 145,
-        },
-    }
+def comparison_status(results):
+    count = sum(verified(row) for row in results)
+    if count:
+        return "COMPLETED" if count == len(results) else "PARTIAL"
+    return "FAILED" if results and all("error" in row for row in results) else "NOT_EVALUATED"
 
-    return mock_metrics.get(model_type, mock_metrics["yolo"])
+
+def read_results(job):
+    payload = json.loads(job.results_json) if job.results_json else []
+    if isinstance(payload, dict):
+        return [{"error": payload.get("error", "Evaluation failed")}]
+    return payload
 
 
 @router.get("/results/{job_id}", response_model=ComparisonResult)
@@ -313,15 +291,19 @@ async def get_comparison_results(job_id: str, db: Session = Depends(get_database
                 raise HTTPException(status_code=404, detail="Comparison job not found")
 
         import json
-        results = json.loads(job.results_json) if job.results_json else []
+        results = read_results(job)
 
         return ComparisonResult(
             job_id=str(job.id),
             job_name=job.job_name,
             dataset_name=job.dataset_name,
-            dataset_split="test",  # Would store this
-            models=results,
-            best_model_id=job.best_model_id or "",
+            dataset_split=next((r["evaluation"]["split"] for r in results if verified(r)), "unknown"),
+            models=[r if verified(r) or "error" in r else {
+                "model_id": r["model_id"], "model_name": r["model_name"],
+                "error": "Not evaluated: historical result has no verified measurement",
+            } for r in results],
+            best_model_id=(job.best_model_id or "") if any(verified(r) for r in results) else "",
+            status=comparison_status(results) if results else job.status,
             timestamp=job.timestamp.timestamp(),
         )
     finally:
@@ -345,12 +327,12 @@ async def get_comparison_history(
         history = []
         for job in jobs:
             import json
-            results = json.loads(job.results_json) if job.results_json else []
+            results = read_results(job)
             history.append({
                 "job_id": str(job.id),
                 "job_name": job.job_name,
                 "dataset_name": job.dataset_name,
-                "status": job.status,
+                "status": comparison_status(results) if results else job.status,
                 "best_model_id": job.best_model_id,
                 "model_count": len(results),
                 "timestamp": job.timestamp.isoformat(),
@@ -368,26 +350,9 @@ async def get_comparison_metrics(comparison_id: int, db: Session = Depends(get_d
     session = db_manager.get_session_sync()
 
     try:
-        metrics = session.query(ModelMetrics).filter(
-            ModelMetrics.comparison_id == comparison_id
-        ).all()
-
-        results = []
-        for m in metrics:
-            results.append({
-                "model_id": m.model_id,
-                "model_name": m.model_name,
-                "precision": m.precision,
-                "recall": m.recall,
-                "f1_score": m.f1_score,
-                "mAP50": m.mAP50,
-                "mAP50_95": m.mAP50_95,
-                "inference_time_ms": m.inference_time_ms,
-                "fps": m.fps,
-                "parameters": m.parameters,
-                "model_size_mb": m.model_size_mb,
-            })
-
-        return {"metrics": results}
+        job = session.get(ModelComparison, comparison_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Comparison job not found")
+        return {"metrics": [row for row in read_results(job) if verified(row)]}
     finally:
         session.close()

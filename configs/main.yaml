@@ -1,3 +1,4 @@
+
 # Main Project Configuration
 project:
   name: "High Altitude Anti-Drone System"
@@ -23,7 +24,7 @@ paths:
 
 # Database
 database:
-  type: "sqlite"  # sqlite, postgresql
+  type: "sqlite"
   path: "data/drone_detection.db"
   echo: false
   pool_size: 5
@@ -31,10 +32,10 @@ database:
 
 # Logging
 logging:
-  level: "INFO"  # DEBUG, INFO, WARNING, ERROR, CRITICAL
+  level: "INFO"
   format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
   file: "logs/drone_detection.log"
-  max_bytes: 10485760  # 10MB
+  max_bytes: 10485760
   backup_count: 5
   console: true
 
@@ -68,37 +69,49 @@ dashboard:
 model_registry:
   models:
     - id: "yolo11n"
+      training_status: "coco"
       name: "YOLO11 Nano"
       type: "yolo"
       config: "model/yolo.yaml"
-      weights: "models/yolo/weights/best.pt"
+      weights: "yolo11n.pt"
       description: "Fastest YOLO variant, optimized for edge deployment"
       params_m: 2.6
       flops_b: 6.5
 
-    - id: "drone_yolo11s"
-      name: "Drone YOLO11 Small"
+    - id: "drone_yolo11n"
+      training_status: "verified_drone"
+      name: "Drone YOLO11 Nano"
       type: "yolo"
       config: "model/yolo.yaml"
-      weights: "models/yolo/weights/drone_yolo11s.pt"
-      description: "Drone-specific single-class detector for webcam and video inference"
+      weights: "models/weights/yolo11n_drone.pt"
+      description: "Published YOLO11 Nano checkpoint trained for the drone class"
+
+    - id: "drone_yolo11s"
+      training_status: "coco"
+      name: "YOLO11 Small (COCO Alias)"
+      type: "yolo"
+      config: "model/yolo.yaml"
+      weights: "yolo11s.pt"
+      description: "Temporary pretrained YOLO11 Small for pipeline testing; not drone-specific"
       params_m: 9.4
       flops_b: 21.5
 
     - id: "yolo11s"
+      training_status: "coco"
       name: "YOLO11 Small"
       type: "yolo"
       config: "model/yolo.yaml"
-      weights: "models/yolo/weights/best.pt"
+      weights: "yolo11s.pt"
       description: "Balanced speed/accuracy for real-time detection"
       params_m: 9.4
       flops_b: 21.5
 
     - id: "yolo11m"
+      training_status: "coco"
       name: "YOLO11 Medium"
       type: "yolo"
       config: "model/yolo.yaml"
-      weights: "models/yolo/weights/best.pt"
+      weights: "yolo11m.pt"
       description: "Higher accuracy for challenging conditions"
       params_m: 20.1
       flops_b: 68.0
@@ -131,7 +144,7 @@ model_registry:
       flops_b: 140.0
 
 # Default model for inference
-default_model: "drone_yolo11s"
+default_model: "drone_yolo11n"
 
 # Dataset Configuration
 dataset:
@@ -190,13 +203,13 @@ inference:
 # Hardware Interface
 hardware:
   esp32:
-    port: "COM3"  # Windows: COM3, Linux: /dev/ttyUSB0
+    port: "COM3"
     baudrate: 115200
     timeout: 1
     reconnect_attempts: 5
     reconnect_delay: 2
 
-  simulation_mode: true  # Set false for real hardware
+  simulation_mode: true
 
 # Performance Targets
 targets:

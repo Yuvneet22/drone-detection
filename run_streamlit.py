@@ -24,7 +24,8 @@ def main():
         "--server.port", str(dashboard_config.get('port', 8501)),
         "--server.address", dashboard_config.get('host', '0.0.0.0'),
         "--server.headless", "true",
-    ])
+        "--client.showSidebarNavigation", "false",
+    ], cwd=project_root)
 
 
 if __name__ == "__main__":

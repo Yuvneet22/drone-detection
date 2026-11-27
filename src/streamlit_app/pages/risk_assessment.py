@@ -6,11 +6,12 @@ import requests
 import plotly.graph_objects as go
 import plotly.express as px
 import pandas as pd
-import time
 from datetime import datetime, timedelta
 from typing import Dict, Any, List
 
 from src.streamlit_app.components.sidebar import api_request
+from src.streamlit_app.pages.dashboard import render_risk_summary
+from src.streamlit_app.components.operations import kpi_card, panel_heading
 
 
 API_BASE_URL = "http://localhost:8000/api/v1"
@@ -18,43 +19,80 @@ API_BASE_URL = "http://localhost:8000/api/v1"
 
 def render():
     """Render the risk assessment page."""
-    st.markdown('<h1 class="main-header">⚠️ Risk Assessment</h1>', unsafe_allow_html=True)
+    st.markdown('<h1 class="main-header">Environmental Operating Risk</h1>', unsafe_allow_html=True)
 
     # Auto-refresh
     auto_refresh = st.checkbox("Auto-refresh (10s)", value=True)
-    if auto_refresh:
-        time.sleep(10)
-        st.rerun()
 
-    # Current risk assessment
-    st.markdown("### 🎯 Current Risk Level")
-    render_current_risk()
+    @st.fragment(run_every=10 if auto_refresh else None)
+    def render_content():
+        risk_data = api_request("GET", "/risk/current") or {}
+        if "mock" in risk_data.get("sensor_sources", {}).values():
+            st.info("This assessment includes simulated sensor readings.")
+        score = risk_data.get("overall_score")
+        level = risk_data.get("overall_level")
+        latest = api_request("GET", "/detect/results/latest") or {}
+        recent_box = next((max(boxes, key=lambda box: box.get("confidence") or 0)
+                           for item in latest.get("results", [])
+                           if (boxes := item.get("bounding_boxes"))), {})
+        confidence = recent_box.get("confidence")
+        for column, (label, value, context) in zip(st.columns(4, gap="small"), [
+            ("Risk category", level or "Unavailable", "Environmental assessment"),
+            ("Environmental Operating Risk", f"{score:.2f}" if score is not None else "Unavailable", "Scale 0 to 1"),
+            ("Detection confidence", f"{confidence:.0%}" if confidence is not None else "Unavailable", "Latest recorded box"),
+            ("Detected class", recent_box.get("class_name") or "Unavailable", "Latest recorded box"),
+        ]):
+            with column:
+                kpi_card(label, value, context)
 
-    # Recommendations
-    st.markdown("---")
-    st.markdown("### 🛡️ Safety Recommendations")
-    render_recommendations()
+        factors, assessment = st.columns([1, 1.2], gap="medium")
+        with factors, st.container(border=True):
+            panel_heading("Risk Factors")
+            scores = risk_data.get("parameter_scores", [])
+            if scores:
+                st.dataframe([{
+                    "Parameter": row["parameter"].replace("_", " ").title(),
+                    "Reading": row["value"], "Category": row["level"],
+                } for row in scores], hide_index=True)
+            else:
+                st.info("No parameter readings available.")
+            with st.expander("Parameter thresholds and breakdown"):
+                render_parameter_breakdown()
+        with assessment:
+            with st.container(border=True, key="risk_current"):
+                panel_heading("Risk Assessment Summary")
+                render_risk_summary(risk_data)
+                if score is not None:
+                    with st.expander("Risk gauge and scores"):
+                        render_current_risk(risk_data)
+            with st.container(border=True, key="risk_recommendations"):
+                panel_heading("Recommendations")
+                render_recommendations()
 
-    # Risk history
-    st.markdown("---")
-    st.markdown("### 📈 Risk History")
-    render_risk_history()
-
-    # Risk breakdown
-    st.markdown("---")
-    st.markdown("### 🔍 Parameter Breakdown")
-    render_parameter_breakdown()
+        with st.container(border=True, key="risk_history"):
+            st.markdown("### Environmental Operating Risk History")
+            render_risk_history()
 
 
-def render_current_risk():
+    render_content()
+
+
+def render_current_risk(risk_data=None):
     """Render current risk assessment."""
-    risk_data = api_request("GET", "/risk/current")
+    if risk_data is None:
+        risk_data = api_request("GET", "/risk/current")
 
     if not risk_data:
         st.error("Failed to fetch risk data")
         return
 
-    overall_score = risk_data.get('overall_score', 0)
+    critical_parameters = risk_data.get("critical_parameters", [])
+    if critical_parameters:
+        st.error("CRITICAL sensor alert - " + ", ".join(p.replace("_", " ") for p in critical_parameters))
+    overall_score = risk_data.get("overall_score")
+    if overall_score is None:
+        st.warning("Incomplete sensor data")
+        return
     overall_level = risk_data.get('overall_level', 'NORMAL')
 
     # Risk level color mapping
@@ -120,7 +158,7 @@ def render_current_risk():
             },
         ))
         fig.update_layout(height=250, margin=dict(l=20, r=20, t=40, b=20))
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
     with col2:
         # Parameter scores
@@ -153,7 +191,7 @@ def render_current_risk():
                 xaxis_title="Risk Score (%)",
                 xaxis_range=[0, 100],
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
             # Detail table
             st.markdown("#### Parameter Details")
@@ -167,7 +205,7 @@ def render_current_risk():
                 }
                 for p in param_scores
             ])
-            st.dataframe(detail_df, use_container_width=True, hide_index=True)
+            st.dataframe(detail_df, width="stretch", hide_index=True)
 
 
 def render_recommendations():
@@ -178,7 +216,12 @@ def render_recommendations():
         st.info("No recommendations available")
         return
 
-    risk_level = recommendations.get('risk_level', 'NORMAL')
+    risk_level = recommendations.get("risk_level")
+    risk_score = recommendations.get("risk_score")
+    score_label = f"{risk_score:.1%}" if risk_score is not None else "Incomplete sensor data"
+    if risk_level is None:
+        st.warning("Incomplete sensor data")
+        return
     recs = recommendations.get('recommendations', [])
     param_breakdown = recommendations.get('parameter_breakdown', [])
 
@@ -195,11 +238,11 @@ def render_recommendations():
     <div style="
         border-left: 5px solid {color};
         padding: 1rem;
-        background-color: #f8f9fa;
+        background-color: #17222d;
         border-radius: 0.5rem;
     ">
         <h4 style="color: {color}; margin-top: 0;">Current Risk Level: {risk_level}</h4>
-        <p>Risk Score: {recommendations.get('risk_score', 0):.1%}</p>
+        <p>Risk Score: {score_label}</p>
     </div>
     """, unsafe_allow_html=True)
 
@@ -238,7 +281,7 @@ def render_recommendations():
                 color_discrete_map=level_colors,
                 title="Parameter Risk Contribution",
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
 
 def render_risk_history():
@@ -255,59 +298,83 @@ def render_risk_history():
 
     assessments = history['assessments']
     df = pd.DataFrame(assessments)
-    df['datetime'] = pd.to_datetime(df['datetime'])
+    df['datetime'] = pd.to_datetime(df['datetime'], format='ISO8601')
+    df = df.sort_values("datetime")
+    df["risk_score"] = pd.to_numeric(df["risk_score"], errors="coerce")
+    if "sensor_sources" in df:
+        df["Reading source"] = df["sensor_sources"].map(
+            lambda sources: ("Includes simulated" if "mock" in sources.values() else "Hardware")
+            if isinstance(sources, dict) and sources else "Unknown"
+        )
+    else:
+        df["Reading source"] = "Unknown"
 
-    # Risk level distribution
-    st.markdown("#### Risk Level Distribution")
+    if df["Reading source"].eq("Includes simulated").any():
+        st.caption("History includes assessments based on simulated readings.")
 
-    level_counts = df['risk_level'].value_counts()
+    trend, history_panel = st.columns([1.3, 1], gap="medium")
+    with trend, st.container(border=True):
+        # Risk score over time
+        st.markdown("#### Environmental Operating Risk Trend")
 
-    fig = px.pie(
-        values=level_counts.values,
-        names=level_counts.index,
-        color=level_counts.index,
-        color_discrete_map={
-            'NORMAL': '#28a745',
-            'MODERATE': '#ffc107',
-            'HIGH': '#fd7e14',
-            'CRITICAL': '#dc3545',
-        },
-        title=f"Risk Level Distribution (Last {hours}h)",
-    )
-    st.plotly_chart(fig, use_container_width=True)
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(
+            x=df['datetime'],
+            y=df['risk_score'] * 100,
+            mode='lines+markers',
+            name='Risk Score',
+            line=dict(color='#a4bd79', width=2),
+            marker=dict(size=4),
+            fill="tozeroy", fillcolor="rgba(164, 189, 121, .16)",
+        ))
 
-    # Risk score over time
-    st.markdown("#### Risk Score Trend")
+        # Add threshold lines
+        fig.add_hline(y=25, line_dash="dash", line_color="#ffc107", annotation_text="Moderate")
+        fig.add_hline(y=50, line_dash="dash", line_color="#fd7e14", annotation_text="High")
+        fig.add_hline(y=75, line_dash="dash", line_color="#dc3545", annotation_text="Critical")
 
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(
-        x=df['datetime'],
-        y=df['risk_score'] * 100,
-        mode='lines+markers',
-        name='Risk Score',
-        line=dict(color='#1f77b4', width=2),
-        marker=dict(size=4),
-    ))
+        fig.update_layout(
+            height=275,
+            margin=dict(l=12, r=12, t=10, b=12),
+            xaxis_title="Time",
+            yaxis_title="Risk Score (%)",
+            yaxis_range=[0, 100],
+        )
+        st.plotly_chart(fig, width="stretch")
+    with history_panel, st.container(border=True):
+        st.markdown("#### Recent Risk Assessments")
+        history_rows = df.sort_values("datetime", ascending=False).head(10)
+        st.dataframe(history_rows[["datetime", "risk_score", "risk_level", "Reading source"]].rename(columns={
+            "datetime": "Time", "risk_score": "Risk score", "risk_level": "Category",
+        }), hide_index=True, column_config={"Risk score": st.column_config.NumberColumn(format="%.2f")})
 
-    # Add threshold lines
-    fig.add_hline(y=25, line_dash="dash", line_color="#ffc107", annotation_text="Moderate")
-    fig.add_hline(y=50, line_dash="dash", line_color="#fd7e14", annotation_text="High")
-    fig.add_hline(y=75, line_dash="dash", line_color="#dc3545", annotation_text="Critical")
+    with st.expander("Risk category distribution"):
+        # Risk level distribution
+        st.markdown("#### Risk Level Distribution")
 
-    fig.update_layout(
-        height=400,
-        xaxis_title="Time",
-        yaxis_title="Risk Score (%)",
-        yaxis_range=[0, 100],
-    )
-    st.plotly_chart(fig, use_container_width=True)
+        level_counts = df['risk_level'].value_counts()
+
+        fig = px.pie(
+            values=level_counts.values,
+            names=level_counts.index,
+            color=level_counts.index,
+            color_discrete_map={
+                'NORMAL': '#28a745',
+                'MODERATE': '#ffc107',
+                'HIGH': '#fd7e14',
+                'CRITICAL': '#dc3545',
+            },
+            title=f"Risk Level Distribution (Last {hours}h)",
+        )
+        st.plotly_chart(fig, width="stretch")
 
     # Statistics
     stats = api_request("GET", f"/risk/stats?hours={hours}")
     if stats:
         col1, col2, col3, col4 = st.columns(4)
         with col1:
-            st.metric("Avg Risk Score", f"{stats.get('average_risk_score', 0):.1%}")
+            average_score = stats.get("average_risk_score")
+            st.metric("Avg Risk Score", f"{average_score:.1%}" if average_score is not None else "N/A")
         with col2:
             st.metric("Dominant Level", stats.get('current_dominant_level', 'NORMAL'))
         with col3:
